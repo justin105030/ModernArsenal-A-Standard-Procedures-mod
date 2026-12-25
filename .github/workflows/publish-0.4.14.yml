@@ -1,0 +1,32 @@
+name: Publish Modern Arsenal 0.4.14
+on:
+  push:
+    branches: ['publish/0.4.14']
+permissions:
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'justin105030/ModernArsenal-A-Standard-Procedures-mod' && github.ref == 'refs/heads/publish/0.4.14'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify ZIP and publish the tested main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          asset=ModernArsenal-0.4.14.zip
+          gh api "repos/$GH_REPO/contents/$asset?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw+json" > "$asset"
+          echo '75076ef1a53606a69c5fc196ea00f61a846de738e6c29d6dd2260e3b8ed6eadb  ModernArsenal-0.4.14.zip' | sha256sum -c -
+          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = 'fd847876db98e5517963c6ddf249721ab9d56402'
+          cat > notes.md <<'END_NOTES'
+          The QBZ-191 now deals **23 nominal raw damage per shot**, up from 21.25. At 750 RPM, that gives 287.5 raw DPS before misses and reloads.
+          
+          - Projectile speed increased from 170 to 184 game units per second. Rounds arrive sooner and drop less at the same distance.
+          - Fire rate, recoil, spread and magazine capacity are unchanged.
+          - Actual damage varies with impact speed, armor and hit location.
+          
+          Download `ModernArsenal-0.4.14.zip` below. If you use other mods, keep your existing `override.cfg` and follow the README merge instructions.
+          END_NOTES
+          gh release create 0.4.14 "$asset" --target 'fd847876db98e5517963c6ddf249721ab9d56402' --title 'Modern Arsenal v0.4.14' --notes-file notes.md
