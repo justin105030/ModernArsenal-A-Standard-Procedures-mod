@@ -1,12 +1,12 @@
 extends Node
 const SP_OPTIONAL_ID := "modern_arsenal"
 const SP_OPTIONAL_API := 2
-const VERSION := "0.4.12"
-# Stock AKS speed / interval is 200 / 0.095. The QBZ fires faster, so
-# 170 / 0.080 keeps nominal raw damage per second within 1% of the AKS.
+const VERSION := "0.4.14"
+# The game divides impact speed by 8 for unarmored hits.
+# 184 / 8 gives 23 nominal raw damage at the muzzle.
 const DATA := {
 	"qbz191": {title="QBZ-191", donor="aks", capacity=30, kick=5.9, interval=0.080, spread=0.525,
-		speed=170.0, insert_time=0.18, carry=1.9, weight=3.3, auto_fire=true, tip=0.641328,
+		speed=184.0, insert_time=0.18, carry=1.9, weight=3.3, auto_fire=true, tip=0.641328,
 		note="Automatic rifle | 30-round QBZ-191 magazine."}
 }
 # Kit.get_loadout draws a random key. Its value is the number of spare magazines.

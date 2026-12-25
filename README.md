@@ -1,4 +1,4 @@
-# Modern Arsenal 0.4.12 • QBZ-191
+# Modern Arsenal 0.4.14 • QBZ-191
 
 This Windows mod adds the QBZ-191 and its 30-round magazine to Freeplay and the Hostage Rifleman kit.
 
@@ -33,7 +33,9 @@ Switching stance retains the burst count. Starting with shot 5, sustained hip-fi
 
 After a 0.16-second pause, spread starts narrowing. A fully sustained burst returns to opening accuracy about 0.61 seconds after the last shot. Each rifle tracks its own burst.
 
-Projectile speed is 170 game units per second. At that speed the game calculates about 21.25 raw damage before armor and body-part effects. The game varies launch speed by up to 10% and adds weapon motion. Slower projectiles also take longer to arrive and drop more. Ignoring misses and reloads, the nominal damage rate is within 1% of the stock AKS.
+Version 0.4.14 raises nominal raw damage from 21.25 to **23 per shot**. At 750 RPM, that gives 287.5 raw damage per second before misses and reloads. Recoil and spread are unchanged.
+
+The game calculates damage from impact speed. Projectile speed increased from 170 to 184 game units per second, so rounds arrive sooner and drop less over the same distance. Launch speed variation, weapon movement, armor and hit location affect actual damage.
 
 The rifle inherits sounds, handling and collisions from the game's AKS template. The model uses separate body, bolt and magazine meshes.
 
