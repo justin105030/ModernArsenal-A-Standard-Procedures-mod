@@ -1,25 +1,30 @@
 extends Node
 const SP_OPTIONAL_ID := "modern_arsenal"
 const SP_OPTIONAL_API := 2
-const VERSION := "0.4.14"
+const VERSION := "0.4.18"
 # The game divides impact speed by 8 for unarmored hits.
-# 184 / 8 gives 23 nominal raw damage at the muzzle.
+# Spread values are pre-stance. The game applies its own aim and crouch adjustments.
 const DATA := {
 	"qbz191": {title="QBZ-191", donor="aks", capacity=30, kick=5.9, interval=0.080, spread=0.525,
 		speed=184.0, insert_time=0.18, carry=1.9, weight=3.3, auto_fire=true, tip=0.641328,
-		note="Automatic rifle | 30-round QBZ-191 magazine."}
+		hip_max=1.20, aim_open=0.30, aim_max=2.40, recovery_delay=0.16, recovery_rate=20.0,
+		note="Automatic rifle | 30-round QBZ-191 magazine."},
+	"ak12": {title="AK-12", donor="aks", capacity=30, kick=6.4, interval=0.100, spread=0.70,
+		speed=196.0, insert_time=0.21, carry=2.05, weight=3.45, auto_fire=true, tip=0.7306,
+		hip_max=2.60, aim_open=0.20, aim_max=2.00, recovery_delay=0.18, recovery_rate=18.0,
+		# Spread after 1, 4 and 10 shots, followed by slower growth through shot 30.
+		hip_curve=Vector3(0.86,1.34,2.00), aim_curve=Vector3(0.30,0.75,1.40),
+		rack=Vector3(0.075,0.164,0.091),
+		note="2013 prototype | Automatic rifle | 30-round AK-12 magazine."}
 }
 # Kit.get_loadout draws a random key. Its value is the number of spare magazines.
-const RIFLE_POOLS := ["police_primary_item_options", "bandit_primary_item_options"]
-# Keep two opening shots controllable. Shots 11 onward have the full penalty.
-const HIP_MAX_SPREAD := 1.20
-# Aimed values precede the game's own offhand and crouch modifiers.
-const AIM_OPEN_SPREAD := 0.30
-const AIM_MAX_SPREAD := 2.40
+const RIFLE_POOLS := {
+	"police_primary_item_options": ["qbz191"], # SMOG
+	"bandit_primary_item_options": ["ak12"] # Zelenomash
+}
+# The QBZ uses the original 10-shot counter. The AK tracks each shot through the magazine.
 const AIM_STATE := 2
 const MAX_BURST := 10.0
-const RECOVERY_DELAY := 0.16
-const RECOVERY_RATE := 20.0
 const FRAME := Basis(Vector3(0,1,0),Vector3(0,0,1),Vector3(1,0,0))
 var models := {}
 var tracked := {}
@@ -30,7 +35,8 @@ var _owned_scenes := {}
 var _kit_owner: WeakRef
 var _stock_kit: Resource
 var _extended_kit: Resource
-var _added_fields: Array[String] = []
+var _added_options: Array[Dictionary] = []
+var _excluded_options: Array[Dictionary] = []
 var prepared_mode := 0
 var loading_since := -1
 var next_report := 0
@@ -51,7 +57,7 @@ func _spmod_setup() -> void:
 	for key in DATA:
 		weapons.append(_id(key,false))
 	var meta := {"display_name":"Modern Arsenal", "weapons":weapons,
-		"description":"QBZ-191 automatic rifle with a 30-round magazine."}
+		"description":"SMOG: QBZ-191 | Zelenomash: AK-12 | Both available in Freeplay."}
 	if not spmod.call("spmod_register_optional_mod", SP_OPTIONAL_ID, VERSION,
 			SP_OPTIONAL_API, _on_spmod_active, meta):
 		_deactivate()
@@ -141,7 +147,7 @@ func _register_after_load() -> void:
 	registered = true
 	get_tree().node_added.connect(_added)
 	set_process(true)
-	print("[ModernArsenal] Registered QBZ-191 and its magazine")
+	print("[ModernArsenal] Registered QBZ-191, AK-12 and their magazines")
 
 func _id(key: String, mag: bool) -> String:
 	return ("magazine_" if mag else "") + "ma_" + key
@@ -187,6 +193,8 @@ func _clone(key: String, mag: bool) -> PackedScene:
 		item.set("valid_magazine_ids",ids)
 		_tune(item,spec)
 		item.get_node("muzzle_point").position = Vector3(0,spec.tip,0.076)
+		if spec.has("rack"):
+			item.get_node("rack_point").position = spec.rack
 		item.get_node("offhand_point").position = Vector3(-0.057,0.31,0.026)
 	var pack := PackedScene.new()
 	var err := pack.pack(item)
@@ -260,7 +268,7 @@ func _patch(n: Node, generation: int = -1) -> void:
 		if part == "Bolt":
 			tracked[n.get_instance_id()] = {
 				weapon=n, bolt=mi, slide=n.get_node_or_null("anim_slide_manager"),
-				hip_open=DATA[key].spread, aiming=false, last_flash=0, burst=0.0, idle=0.0
+				spec=DATA[key], aiming=false, last_flash=0, burst=0.0, idle=0.0
 			}
 		elif ip != null:
 			if ip.get("display_mesh") is NodePath:
@@ -316,12 +324,18 @@ func _extend_rifleman(gm: Node) -> void:
 			push_warning("[ModernArsenal] Missing Rifleman options in " + field)
 			continue
 		var options: Dictionary = pool.duplicate()
-		var id := _id("qbz191",false)
-		if not options.has(id):
-			options[id] = options["aks"]
-			_added_fields.append(field)
+		for key in DATA:
+			var id := _id(key,false)
+			if key not in RIFLE_POOLS[field]:
+				# Exclude only our own opposite-side ID from the temporary copy.
+				if options.has(id):
+					_excluded_options.append({field=field, id=id, count=options[id]})
+					options.erase(id)
+			elif not options.has(id):
+				options[id] = options["aks"]
+				_added_options.append({field=field, id=id})
 		rifleman.set(field,options)
-	if _added_fields.is_empty():
+	if _added_options.is_empty() and _excluded_options.is_empty():
 		return
 	_kit_owner = weakref(gm)
 	_stock_kit = original
@@ -335,8 +349,12 @@ func _restore_rifleman() -> void:
 	if is_instance_valid(gm):
 		var kits = gm.get("kit_list")
 		if kits is Dictionary and kits.get("high_rifleman") == _extended_kit:
-			for field in _added_fields:
-				_extended_kit.get(field).erase(_id("qbz191",false))
+			for added in _added_options:
+				_extended_kit.get(added.field).erase(added.id)
+			for excluded in _excluded_options:
+				var options: Dictionary = _extended_kit.get(excluded.field)
+				if not options.has(excluded.id):
+					options[excluded.id] = excluded.count
 			# Preserve any options other mods added to this copy.
 			var unchanged := true
 			for field in RIFLE_POOLS:
@@ -347,22 +365,41 @@ func _restore_rifleman() -> void:
 	_kit_owner = null
 	_stock_kit = null
 	_extended_kit = null
-	_added_fields.clear()
+	_added_options.clear()
+	_excluded_options.clear()
+
+# The first ten shots build spread quickly, then dispersion grows through the magazine.
+func _staged_spread(burst: float, opening: float, stages: Vector3, maximum: float) -> float:
+	if burst <= 1.0:
+		return lerpf(opening,stages.x,burst)
+	if burst <= 4.0:
+		return lerpf(stages.x,stages.y,(burst-1.0)/3.0)
+	if burst <= 10.0:
+		return lerpf(stages.y,stages.z,(burst-4.0)/6.0)
+	return lerpf(stages.z,maximum,(burst-10.0)/19.0)
 
 func _update_spread(entry: Dictionary, dt: float) -> void:
 	# Weapon.shoot_round creates one fresh flash tween per shot. A dry click,
 	# working the bolt or holding the trigger on an empty magazine creates none.
 	var weapon: Node = entry.weapon
+	var spec: Dictionary = entry.spec
 	var flash := weapon.get("muzzle_light_tween") as Tween
 	var before: float = entry.burst
+	var staged := spec.has("hip_curve")
 	if flash != null and flash.get_instance_id() != entry.last_flash:
 		entry.last_flash = flash.get_instance_id()
-		entry.burst = minf(MAX_BURST,before + 1.0)
+		entry.burst = minf(29.0 if staged else MAX_BURST,before + 1.0)
 		entry.idle = 0.0
 	elif before > 0.0:
 		entry.idle += dt
-		var recovery := clampf(float(entry.idle) - RECOVERY_DELAY,0.0,dt)
-		entry.burst = maxf(0.0,before - recovery * RECOVERY_RATE)
+		var recovery := clampf(float(entry.idle) - spec.recovery_delay,0.0,dt)
+		# Recover the sustained-fire tail first, then return smoothly to the opening.
+		var amount: float = recovery * spec.recovery_rate
+		if staged and before > MAX_BURST:
+			var tail := minf(before-MAX_BURST,amount*6.0)
+			entry.burst = maxf(0.0,before - tail - (amount - tail/6.0))
+		else:
+			entry.burst = maxf(0.0,before - amount)
 	# A change of stance must also switch curves at rest and at the burst cap.
 	var arm = weapon.get("anchor_master")
 	var human = arm.get("human") if is_instance_valid(arm) else null
@@ -370,9 +407,13 @@ func _update_spread(entry: Dictionary, dt: float) -> void:
 	if entry.burst != before or aiming != entry.aiming:
 		entry.aiming = aiming
 		var progress := clampf((entry.burst - 1.0) / (MAX_BURST - 1.0),0.0,1.0)
-		var opening: float = AIM_OPEN_SPREAD if aiming else entry.hip_open
-		var maximum := AIM_MAX_SPREAD if aiming else HIP_MAX_SPREAD
-		weapon.set("bullet_spread",lerpf(opening,maximum,progress))
+		var opening: float = spec.aim_open if aiming else spec.spread
+		var maximum: float = spec.aim_max if aiming else spec.hip_max
+		if staged:
+			var stages: Vector3 = spec.aim_curve if aiming else spec.hip_curve
+			weapon.set("bullet_spread",_staged_spread(entry.burst,opening,stages,maximum))
+		else:
+			weapon.set("bullet_spread",lerpf(opening,maximum,progress))
 
 func _current_mode() -> Node:
 	var g := get_node_or_null("/root/Globals")
