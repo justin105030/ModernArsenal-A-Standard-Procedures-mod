@@ -1,6 +1,6 @@
 # Windows PowerShell 5.1. No Steam credentials, network access or elevation needed.
 [CmdletBinding()]
-param([string]$GameDir)
+param([string]$GameDir, [switch]$Uninstall)
 
 function Test-GameFolder([string]$Folder) {
     return ($Folder -and
@@ -32,11 +32,12 @@ function Get-SteamGames {
     }
 }
 
-function Select-GameFolder {
+function Select-GameFolder([switch]$Remove) {
+    $action = if ($Remove) { 'Uninstall' } else { 'Install' }
     Add-Type -AssemblyName System.Windows.Forms
     $games = @(Get-SteamGames | Sort-Object -Unique)
     if ($games.Count -eq 1) {
-        $prompt = "Install only Modern Arsenal here?" + [Environment]::NewLine + $games[0] +
+        $prompt = "$action only Modern Arsenal here?" + [Environment]::NewLine + $games[0] +
             [Environment]::NewLine + 'Choose No to browse for a different copy.'
         $answer = [Windows.Forms.MessageBox]::Show($prompt, 'Modern Arsenal', 'YesNoCancel', 'Question')
         if ($answer -eq 'Yes') { return $games[0] }
@@ -44,10 +45,15 @@ function Select-GameFolder {
     }
     $dialog = New-Object System.Windows.Forms.OpenFileDialog
     try {
-        $dialog.Title = 'Select Standard_Procedures.exe to install Modern Arsenal'
+        $dialog.Title = "Select Standard_Procedures.exe to $action Modern Arsenal"
         $dialog.Filter = 'Standard Procedures|Standard_Procedures.exe'
         if ($dialog.ShowDialog() -eq 'OK') {
-            return [IO.Path]::GetDirectoryName($dialog.FileName)
+            $selected = [IO.Path]::GetDirectoryName($dialog.FileName)
+            if ($Remove) {
+                $prompt = "Uninstall only Modern Arsenal here?" + [Environment]::NewLine + $selected
+                if ([Windows.Forms.MessageBox]::Show($prompt, 'Modern Arsenal', 'YesNo', 'Question') -ne 'Yes') { return }
+            }
+            return $selected
         }
     } finally { $dialog.Dispose() }
 }
@@ -98,11 +104,32 @@ function Merge-Autoload([string]$Text) {
     return $prefix + $entry + $comment + $nl + (($lines | Select-Object -Skip $end) -join '')
 }
 
+function Remove-Autoload([string]$Text) {
+    # Keep every other section, key, comment and line ending intact.
+    $lines = [regex]::Split($Text, '(?<=\n)')
+    $autoload = $false
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $line = $lines[$i]
+        if ($line.TrimStart().StartsWith('[')) {
+            $autoload = $line.Trim() -cmatch '^\[\s*autoload\s*\]\s*([;#].*)?$'
+        } elseif ($autoload -and $line -cmatch '^\s*ModernArsenal\s*=') {
+            if ($line -cnotmatch '^[ \t]*ModernArsenal\s*=\s*"\*?res://mods/modern_arsenal/attach\.gd"[ \t]*([;#][^\r\n]*)?(\r?\n)?\z') {
+                throw 'Unexpected ModernArsenal entry in override.cfg. Check its path before uninstalling.'
+            }
+            if ($Matches[1]) { $lines[$i] = $Matches[1] + $Matches[2] }
+            else { $lines[$i] = '' }
+        }
+    }
+    return $lines -join ''
+}
+
 function Get-Payload {
     'mods/modern_arsenal/attach.gd'
     'mods/modern_arsenal/qbz191.glb'
     'mods/modern_arsenal/ak12.glb'
-    foreach ($id in 'ma_qbz191','magazine_ma_qbz191','ma_ak12','magazine_ma_ak12') {
+    'mods/modern_arsenal/m7.glb'
+    'mods/modern_arsenal/ak308.glb'
+    foreach ($id in 'ma_qbz191','magazine_ma_qbz191','ma_ak12','magazine_ma_ak12','ma_m7','magazine_ma_m7','ma_ak308','magazine_ma_ak308') {
         foreach ($index in 0..2) {
             $icon = "icon_$($id)_$index"
             "modern_arsenal_icons/$icon.ctex"
@@ -117,7 +144,7 @@ function Get-SafeTarget($Folder, $Relative) {
         $path = Join-Path $path $part
         if (Test-Path -LiteralPath $path) {
             if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) {
-                throw "Cannot install through a link at $path"
+                throw "Cannot modify files through a link at $path"
             }
         }
     }
@@ -138,18 +165,26 @@ function Write-InstallFile($Path, [byte[]]$Bytes, $Replace) {
     }
 }
 
-function Install-ModernArsenal([string]$Folder, [string]$BackupRoot) {
+function Remove-PayloadFile([string]$Path) {
+    [IO.File]::Delete($Path)
+}
+
+function Install-ModernArsenal([string]$Folder, [string]$BackupRoot, [switch]$Remove) {
     $ErrorActionPreference = 'Stop'
     if (!(Test-GameFolder $Folder)) { throw 'Select a game folder containing Standard_Procedures.exe and Standard_Procedures.pck.' }
     $Folder = (Get-Item -LiteralPath $Folder).FullName
     if ($Folder -eq $PSScriptRoot) { throw 'Extract this ZIP outside the game folder and run the installer there.' }
     if (Get-Process -Name Standard_Procedures -ErrorAction SilentlyContinue) { throw 'Close Standard Procedures and try again.' }
 
-    # Plan every change before touching the game. Write the loader entry last.
+    # Disable the loader first on removal. Enable it last on installation.
+    $names = @(Get-Payload) + 'override.cfg'
+    if ($Remove) { [array]::Reverse($names) }
     $plan = @()
-    foreach ($name in (@(Get-Payload) + 'override.cfg')) {
+    foreach ($name in $names) {
         $target = Get-SafeTarget $Folder $name
         $exists = [IO.File]::Exists($target)
+        if ($Remove -and !$exists) { continue }
+        $delete = $Remove -and $name -ne 'override.cfg'
         [byte[]]$before = @()
         if ($exists) { $before = [IO.File]::ReadAllBytes($target) }
         if ($name -eq 'override.cfg') {
@@ -161,17 +196,24 @@ function Install-ModernArsenal([string]$Folder, [string]$BackupRoot) {
                 $bom = [string][char]0xFEFF
                 $text = $text.Substring(1)
             }
-            $bytes = $utf8.GetBytes($bom + (Merge-Autoload $text))
+            $updated = if ($Remove) { Remove-Autoload $text } else { Merge-Autoload $text }
+            $bytes = $utf8.GetBytes($bom + $updated)
+        } elseif ($delete) {
+            $bytes = $null
         } else {
             $source = Join-Path $PSScriptRoot $name
             if (![IO.File]::Exists($source)) { throw "Missing $name. Extract the entire release ZIP first." }
             $bytes = [IO.File]::ReadAllBytes($source)
             if (!$bytes.Length) { throw "Empty file $name. Extract a fresh release." }
         }
-        if ($exists -and [Linq.Enumerable]::SequenceEqual($before, $bytes)) { continue }
-        $plan += [pscustomobject]@{ Name=$name; Path=$target; Exists=$exists; Before=$before; Bytes=$bytes }
+        if (!$delete -and $exists -and [Linq.Enumerable]::SequenceEqual($before, $bytes)) { continue }
+        $plan += [pscustomobject]@{ Name=$name; Path=$target; Exists=$exists; Before=$before; Bytes=$bytes; Delete=$delete }
     }
-    if (!$plan.Count) { Write-Host 'Modern Arsenal is already up to date.'; return }
+    if (!$plan.Count) {
+        if ($Remove) { Write-Host 'Modern Arsenal is already uninstalled.' }
+        else { Write-Host 'Modern Arsenal is already up to date.' }
+        return
+    }
 
     $backup = Join-Path $BackupRoot (Get-Date -Format 'yyyyMMdd-HHmmss-fffffff')
     foreach ($item in $plan) {
@@ -186,7 +228,13 @@ function Install-ModernArsenal([string]$Folder, [string]$BackupRoot) {
     try {
         foreach ($item in $plan) {
             if ($item.Exists -and ![Linq.Enumerable]::SequenceEqual($item.Before, [IO.File]::ReadAllBytes($item.Path))) {
-                throw "File changed during installation: $($item.Name)"
+                throw "File changed during update: $($item.Name)"
+            }
+            if ($item.Delete) {
+                Remove-PayloadFile $item.Path
+                $done.Push($item)
+                if (Test-Path -LiteralPath $item.Path) { throw "Could not remove $($item.Name)" }
+                continue
             }
             Write-InstallFile $item.Path $item.Bytes $item.Exists
             $done.Push($item)
@@ -199,13 +247,26 @@ function Install-ModernArsenal([string]$Folder, [string]$BackupRoot) {
         while ($done.Count) {
             $item = $done.Pop()
             try {
-                if ($item.Exists) { Write-InstallFile $item.Path $item.Before $true }
+                if ($item.Delete) { Write-InstallFile $item.Path $item.Before $false }
+                elseif ($item.Exists) { Write-InstallFile $item.Path $item.Before $true }
                 else { [IO.File]::Delete($item.Path) }
             } catch { Write-Warning "Could not restore $($item.Path). Check the backup and game folder." }
         }
+        if ($Remove) { throw "Uninstallation failed. $reason" }
         throw "Installation failed. $reason"
     }
-    Write-Host "Installed Modern Arsenal in $Folder"
+    if ($Remove) {
+        # Never recursively delete a directory or remove a shared parent.
+        foreach ($dir in 'mods/modern_arsenal','modern_arsenal_icons') {
+            $path = Join-Path $Folder $dir
+            try {
+                if ([IO.Directory]::Exists($path) -and ![IO.Directory]::GetFileSystemEntries($path).Length) {
+                    [IO.Directory]::Delete($path, $false)
+                }
+            } catch { Write-Warning "Left directory in place: $path" }
+        }
+        Write-Host "Uninstalled Modern Arsenal from $Folder"
+    } else { Write-Host "Installed Modern Arsenal in $Folder" }
 }
 
 # Dot-sourcing loads functions for isolated tests without starting the installer.
@@ -213,10 +274,10 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 $ErrorActionPreference = 'Stop'
 try {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'This installer requires Windows.' }
-    Write-Host 'Modern Arsenal 0.4.18 - Standard Procedures'
-    if (!$GameDir) { $GameDir = Select-GameFolder }
-    if (!$GameDir) { Write-Host 'Installation cancelled.'; exit 0 }
-    Install-ModernArsenal $GameDir (Join-Path $env:LOCALAPPDATA 'ModernArsenal/Backups')
+    Write-Host 'Modern Arsenal 0.5.0 - Standard Procedures'
+    if (!$GameDir) { $GameDir = Select-GameFolder -Remove:$Uninstall }
+    if (!$GameDir) { Write-Host 'Cancelled. No files changed.'; exit 0 }
+    Install-ModernArsenal $GameDir (Join-Path $env:LOCALAPPDATA 'ModernArsenal/Backups') -Remove:$Uninstall
 } catch {
     Write-Host $_.Exception.Message -ForegroundColor Red
     exit 1

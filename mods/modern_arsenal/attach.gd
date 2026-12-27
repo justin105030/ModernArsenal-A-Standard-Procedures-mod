@@ -1,33 +1,46 @@
 extends Node
 const SP_OPTIONAL_ID := "modern_arsenal"
 const SP_OPTIONAL_API := 2
-const VERSION := "0.4.18"
+const VERSION := "0.5.0"
 # The game divides impact speed by 8 for unarmored hits.
 # Spread values are pre-stance. The game applies its own aim and crouch adjustments.
+# Curve checkpoints are shots 2, 5 and 11. The final shot reaches the maximum.
 const DATA := {
-	"qbz191": {title="QBZ-191", donor="aks", capacity=30, kick=5.9, interval=0.080, spread=0.525,
-		speed=184.0, insert_time=0.18, carry=1.9, weight=3.3, auto_fire=true, tip=0.641328,
-		hip_max=1.20, aim_open=0.30, aim_max=2.40, recovery_delay=0.16, recovery_rate=20.0,
+	"qbz191": {title="QBZ-191", donor="aks", capacity=30, kick=6.0, interval=0.080, spread=0.55,
+		speed=176.0, insert_time=0.18, carry=1.9, weight=3.3, auto_fire=true, tip=0.641328,
+		hip_max=2.36, aim_open=0.30, aim_max=2.25, recovery_delay=0.16, recovery_rate=22.0,
+		hip_curve=Vector3(0.72,1.12,1.78), aim_curve=Vector3(0.43,0.90,1.63),
 		note="Automatic rifle | 30-round QBZ-191 magazine."},
-	"ak12": {title="AK-12", donor="aks", capacity=30, kick=6.4, interval=0.100, spread=0.70,
-		speed=196.0, insert_time=0.21, carry=2.05, weight=3.45, auto_fire=true, tip=0.7306,
-		hip_max=2.60, aim_open=0.20, aim_max=2.00, recovery_delay=0.18, recovery_rate=18.0,
-		# Spread after 1, 4 and 10 shots, followed by slower growth through shot 30.
-		hip_curve=Vector3(0.86,1.34,2.00), aim_curve=Vector3(0.30,0.75,1.40),
+	"ak12": {title="AK-12", donor="aks", capacity=30, kick=5.8, interval=0.100, spread=0.66,
+		speed=204.0, insert_time=0.21, carry=2.05, weight=3.45, auto_fire=true, tip=0.7306,
+		hip_max=2.54, aim_open=0.20, aim_max=1.85, recovery_delay=0.17, recovery_rate=20.0,
+		hip_curve=Vector3(0.80,1.24,1.93), aim_curve=Vector3(0.30,0.65,1.28),
 		rack=Vector3(0.075,0.164,0.091),
-		note="2013 prototype | Automatic rifle | 30-round AK-12 magazine."}
+		note="2013 prototype | Automatic rifle | 30-round AK-12 magazine."},
+	"m7": {title="M7", donor="aks", capacity=20, kick=8.6, interval=0.100, spread=0.80,
+		speed=228.0, insert_time=0.25, carry=2.65, weight=3.8, auto_fire=true, tip=0.680,
+		hip_max=3.20, aim_open=0.175, aim_max=2.45, recovery_delay=0.20, recovery_rate=16.0,
+		hip_curve=Vector3(1.08,1.67,2.52), aim_curve=Vector3(0.35,0.85,1.70),
+		rack=Vector3(-0.0395,0.193,0.082),
+		note="Battle rifle | 20-round M7 magazine."},
+	"ak308": {title="AK-308", donor="aks", capacity=20, kick=8.8, interval=60.0/700.0, spread=0.86,
+		speed=208.0, insert_time=0.27, carry=2.9, weight=4.3, auto_fire=true, tip=0.733,
+		hip_max=3.50, aim_open=0.225, aim_max=2.75, recovery_delay=0.21, recovery_rate=15.0,
+		hip_curve=Vector3(1.12,1.78,2.70), aim_curve=Vector3(0.425,1.00,1.95),
+		rack=Vector3(0.053,0.2235,0.089),
+		note="Battle rifle | 20-round AK-308 magazine."}
 }
 # Kit.get_loadout draws a random key. Its value is the number of spare magazines.
+# The fourth Hostage listing draws Commander or Sniper at 800P.
 const RIFLE_POOLS := {
-	"police_primary_item_options": ["qbz191"], # SMOG
-	"bandit_primary_item_options": ["ak12"] # Zelenomash
+	"police_primary_item_options": {weapons=["qbz191","m7"], ammo_reference="groza"}, # SMOG
+	"bandit_primary_item_options": {weapons=["ak12","ak308"], ammo_reference="bubenka"} # Zelenomash
 }
-# The QBZ uses the original 10-shot counter. The AK tracks each shot through the magazine.
 const AIM_STATE := 2
-const MAX_BURST := 10.0
+const TAIL_START := 10.0
 const FRAME := Basis(Vector3(0,1,0),Vector3(0,0,1),Vector3(1,0,0))
 var models := {}
-var tracked := {}
+var tracked: Array[Dictionary] = []
 var registered := false
 var _active := false
 var _generation := 0
@@ -57,7 +70,7 @@ func _spmod_setup() -> void:
 	for key in DATA:
 		weapons.append(_id(key,false))
 	var meta := {"display_name":"Modern Arsenal", "weapons":weapons,
-		"description":"SMOG: QBZ-191 | Zelenomash: AK-12 | Both available in Freeplay."}
+		"description":"SMOG: QBZ-191, M7 | Zelenomash: AK-12, AK-308 | All in Freeplay."}
 	if not spmod.call("spmod_register_optional_mod", SP_OPTIONAL_ID, VERSION,
 			SP_OPTIONAL_API, _on_spmod_active, meta):
 		_deactivate()
@@ -85,10 +98,10 @@ func _deactivate() -> void:
 	set_process(false)
 	if get_tree().node_added.is_connected(_added):
 		get_tree().node_added.disconnect(_added)
-	_restore_rifleman()
+	_restore_commander()
 	if registered:
 		_remove_freeplay_entries()
-		var globals := get_node_or_null("/root/Globals")
+		var globals := get_node_or_null(^"/root/Globals")
 		var registry = globals.get("object_list") if globals != null else null
 		if registry is Dictionary:
 			for id in _owned_scenes:
@@ -122,7 +135,7 @@ func _loading() -> bool:
 
 func _register_after_load() -> void:
 	set_process(false)
-	var globals := get_node_or_null("/root/Globals")
+	var globals := get_node_or_null(^"/root/Globals")
 	if globals == null:
 		set_process(true)
 		return
@@ -147,7 +160,7 @@ func _register_after_load() -> void:
 	registered = true
 	get_tree().node_added.connect(_added)
 	set_process(true)
-	print("[ModernArsenal] Registered QBZ-191, AK-12 and their magazines")
+	print("[ModernArsenal] Registered QBZ-191, AK-12, M7, AK-308 and their magazines")
 
 func _id(key: String, mag: bool) -> String:
 	return ("magazine_" if mag else "") + "ma_" + key
@@ -196,10 +209,59 @@ func _clone(key: String, mag: bool) -> PackedScene:
 		if spec.has("rack"):
 			item.get_node("rack_point").position = spec.rack
 		item.get_node("offhand_point").position = Vector3(-0.057,0.31,0.026)
+	if key in ["m7","ak308"]:
+		_fit_battle_rifle(item,key,mag)
 	var pack := PackedScene.new()
 	var err := pack.pack(item)
 	item.free()
 	return pack if err == OK else null
+
+# Replace the cloned boxes with local shapes. The donor resources are shared.
+func _fit_box(item: Node, path: NodePath, center: Vector3, size: Vector3) -> void:
+	var node := item.get_node_or_null(path) as CollisionShape3D
+	if node == null:
+		return
+	var box := BoxShape3D.new()
+	box.size = size
+	node.transform = Transform3D(Basis.IDENTITY,center)
+	node.shape = box
+
+func _fit_battle_rifle(item: Node, key: String, mag: bool) -> void:
+	var sig := key == "m7"
+	if mag:
+		# Split at the socket so the lower box can follow the magazine rake.
+		var top := 0.0875 if sig else 0.1025
+		var bottom := 0.0747 if sig else 0.0967
+		_fit_box(item,^"CollisionShape3D2",Vector3(0,-0.004,top/2),Vector3(0.033,0.090 if sig else 0.096,top))
+		_fit_box(item,^"CollisionShape3D3",Vector3(0,-0.0045 if sig else 0.018,-bottom/2),Vector3(0.036,0.093 if sig else 0.099,bottom))
+		return
+	var tip: float = DATA[key].tip
+	var front := 0.566 if sig else 0.416
+	var start := -0.066
+	_fit_box(item,^"CollisionShape3D",Vector3(0,(front+start)/2,0.078),Vector3(0.055,front-start,0.088))
+	_fit_box(item,^"CollisionShape3D2",Vector3(0,(front+tip-0.08)/2,0.076),Vector3(0.025,tip-0.08-front,0.025))
+	# The supplied SIG has a bare rail. Reserve the tall sight collider for the AK.
+	if sig:
+		_fit_box(item,^"CollisionShape3D3",Vector3(0,0.554,0.110),Vector3(0.028,0.045,0.034))
+	else:
+		_fit_box(item,^"CollisionShape3D3",Vector3(0,0.525,0.120),Vector3(0.024,0.023,0.044))
+	_fit_box(item,^"CollisionShape3D4",Vector3(0,tip-0.040,0.076),Vector3(0.032,0.080,0.032))
+	# The AKS stock, grip and gas tube have their own polygon colliders.
+	var stock := item.get_node_or_null(^"CollisionPolygon3D") as CollisionPolygon3D
+	if stock:
+		stock.depth = 0.044
+		stock.transform = Transform3D(Basis(Vector3.UP,Vector3.BACK,Vector3.RIGHT),Vector3.ZERO)
+		var heel := -0.259 if sig else -0.309
+		var cheek := 0.108 if sig else 0.082
+		stock.polygon = PackedVector2Array([Vector2(heel,-0.009 if sig else -0.065),
+			Vector2(-0.063,0.041),Vector2(-0.063,cheek),Vector2(heel,cheek)])
+	var grip := item.get_node_or_null(^"CollisionPolygon3D2") as CollisionPolygon3D
+	if grip:
+		grip.depth = 0.034 if sig else 0.041
+		grip.transform = Transform3D(Basis(Vector3.UP,Vector3.BACK,Vector3.RIGHT),Vector3.ZERO)
+		var rear := -0.025 if sig else -0.050
+		grip.polygon = PackedVector2Array([Vector2(rear,-0.084),Vector2(rear+0.050,-0.088),
+			Vector2(rear+0.074,0.035),Vector2(rear+0.022,0.035)])
 
 # Only called for our cloned scenes or an identified Modern Arsenal world instance.
 func _tune(item: Node, spec: Dictionary) -> void:
@@ -266,10 +328,10 @@ func _patch(n: Node, generation: int = -1) -> void:
 		mi.basis = FRAME
 		n.add_child(mi)
 		if part == "Bolt":
-			tracked[n.get_instance_id()] = {
+			tracked.append({
 				weapon=n, bolt=mi, slide=n.get_node_or_null("anim_slide_manager"),
 				spec=DATA[key], aiming=false, last_flash=0, burst=0.0, idle=0.0
-			}
+			})
 		elif ip != null:
 			if ip.get("display_mesh") is NodePath:
 				ip.set("display_mesh",ip.get_path_to(mi))
@@ -282,19 +344,20 @@ func _process(dt: float) -> void:
 	var gm := _current_mode()
 	if gm != null and gm.get_instance_id() != prepared_mode:
 		_prepare_mode(gm)
-	for token in tracked.keys():
+	# Each rifle is patched once. Walk backwards so removals keep earlier indices valid.
+	for token in range(tracked.size() - 1, -1, -1):
 		var entry: Dictionary = tracked[token]
 		if not is_instance_valid(entry.weapon) or not is_instance_valid(entry.bolt):
-			tracked.erase(token)
+			tracked.remove_at(token)
 			continue
 		_update_spread(entry,dt)
 		if is_instance_valid(entry.slide):
-			var blend = entry.slide.get("parameters/blend_position")
+			var blend = entry.slide.get(&"parameters/blend_position")
 			if blend is float:
 				entry.bolt.position.y = -0.069 * clampf(blend,0.0,1.0)
 
 func _prepare_mode(gm: Node) -> void:
-	_restore_rifleman()
+	_restore_commander()
 	var mode: String = gm.get_script().resource_path.get_file().get_basename()
 	if mode not in ["gamemode_freeplay", "gamemode_hostage"]:
 		prepared_mode = gm.get_instance_id()
@@ -307,48 +370,49 @@ func _prepare_mode(gm: Node) -> void:
 	if mode == "gamemode_freeplay":
 		_fill_freeplay_menu(gm,_generation)
 	elif get_node("/root/Network").get("is_host") == true:
-		_extend_rifleman(gm)
+		_extend_commander(gm)
 
-func _extend_rifleman(gm: Node) -> void:
+func _extend_commander(gm: Node) -> void:
 	# Copy the kit before pregame draws it. Leave the cached resource and
 	# any already selected loadouts intact.
 	var kits = gm.get("kit_list")
-	if not kits is Dictionary or not kits.get("high_rifleman") is Resource:
-		push_warning("[ModernArsenal] Rifleman kit unavailable")
+	if not kits is Dictionary or not kits.get("special_commander") is Resource:
+		push_warning("[ModernArsenal] Commander kit unavailable")
 		return
-	var original: Resource = kits["high_rifleman"]
-	var rifleman: Resource = original.duplicate()
+	var original: Resource = kits["special_commander"]
+	var commander: Resource = original.duplicate()
 	for field in RIFLE_POOLS:
-		var pool = rifleman.get(field)
-		if not pool is Dictionary or not pool.has("aks"):
-			push_warning("[ModernArsenal] Missing Rifleman options in " + field)
+		var pool = commander.get(field)
+		var rule: Dictionary = RIFLE_POOLS[field]
+		if not pool is Dictionary or not pool.has(rule.ammo_reference):
+			push_warning("[ModernArsenal] Missing Commander options in " + field)
 			continue
 		var options: Dictionary = pool.duplicate()
 		for key in DATA:
 			var id := _id(key,false)
-			if key not in RIFLE_POOLS[field]:
+			if not rule.weapons.has(key):
 				# Exclude only our own opposite-side ID from the temporary copy.
 				if options.has(id):
 					_excluded_options.append({field=field, id=id, count=options[id]})
 					options.erase(id)
 			elif not options.has(id):
-				options[id] = options["aks"]
+				options[id] = options[rule.ammo_reference]
 				_added_options.append({field=field, id=id})
-		rifleman.set(field,options)
+		commander.set(field,options)
 	if _added_options.is_empty() and _excluded_options.is_empty():
 		return
 	_kit_owner = weakref(gm)
 	_stock_kit = original
-	_extended_kit = rifleman
-	kits["high_rifleman"] = rifleman
+	_extended_kit = commander
+	kits["special_commander"] = commander
 
-func _restore_rifleman() -> void:
+func _restore_commander() -> void:
 	if _kit_owner == null:
 		return
 	var gm = _kit_owner.get_ref()
 	if is_instance_valid(gm):
 		var kits = gm.get("kit_list")
-		if kits is Dictionary and kits.get("high_rifleman") == _extended_kit:
+		if kits is Dictionary and kits.get("special_commander") == _extended_kit:
 			for added in _added_options:
 				_extended_kit.get(added.field).erase(added.id)
 			for excluded in _excluded_options:
@@ -361,7 +425,7 @@ func _restore_rifleman() -> void:
 				if _extended_kit.get(field) != _stock_kit.get(field):
 					unchanged = false
 			if unchanged:
-				kits["high_rifleman"] = _stock_kit
+				kits["special_commander"] = _stock_kit
 	_kit_owner = null
 	_stock_kit = null
 	_extended_kit = null
@@ -369,55 +433,50 @@ func _restore_rifleman() -> void:
 	_excluded_options.clear()
 
 # The first ten shots build spread quickly, then dispersion grows through the magazine.
-func _staged_spread(burst: float, opening: float, stages: Vector3, maximum: float) -> float:
+func _staged_spread(burst: float, opening: float, stages: Vector3, maximum: float, capacity: int) -> float:
 	if burst <= 1.0:
 		return lerpf(opening,stages.x,burst)
 	if burst <= 4.0:
 		return lerpf(stages.x,stages.y,(burst-1.0)/3.0)
-	if burst <= 10.0:
+	if burst <= TAIL_START:
 		return lerpf(stages.y,stages.z,(burst-4.0)/6.0)
-	return lerpf(stages.z,maximum,(burst-10.0)/19.0)
+	return lerpf(stages.z,maximum,(burst-TAIL_START)/(capacity-1.0-TAIL_START))
 
 func _update_spread(entry: Dictionary, dt: float) -> void:
 	# Weapon.shoot_round creates one fresh flash tween per shot. A dry click,
 	# working the bolt or holding the trigger on an empty magazine creates none.
 	var weapon: Node = entry.weapon
 	var spec: Dictionary = entry.spec
-	var flash := weapon.get("muzzle_light_tween") as Tween
+	var flash := weapon.get(&"muzzle_light_tween") as Tween
 	var before: float = entry.burst
-	var staged := spec.has("hip_curve")
 	if flash != null and flash.get_instance_id() != entry.last_flash:
 		entry.last_flash = flash.get_instance_id()
-		entry.burst = minf(29.0 if staged else MAX_BURST,before + 1.0)
+		entry.burst = minf(float(spec.capacity-1),before + 1.0)
 		entry.idle = 0.0
 	elif before > 0.0:
 		entry.idle += dt
 		var recovery := clampf(float(entry.idle) - spec.recovery_delay,0.0,dt)
 		# Recover the sustained-fire tail first, then return smoothly to the opening.
 		var amount: float = recovery * spec.recovery_rate
-		if staged and before > MAX_BURST:
-			var tail := minf(before-MAX_BURST,amount*6.0)
+		if before > TAIL_START:
+			var tail := minf(before-TAIL_START,amount*6.0)
 			entry.burst = maxf(0.0,before - tail - (amount - tail/6.0))
 		else:
 			entry.burst = maxf(0.0,before - amount)
 	# A change of stance must also switch curves at rest and at the burst cap.
-	var arm = weapon.get("anchor_master")
-	var human = arm.get("human") if is_instance_valid(arm) else null
-	var aiming: bool = is_instance_valid(human) and human.get("input_movement_state") == AIM_STATE
+	var arm = weapon.get(&"anchor_master")
+	var human = arm.get(&"human") if is_instance_valid(arm) else null
+	var aiming: bool = is_instance_valid(human) and human.get(&"input_movement_state") == AIM_STATE
 	if entry.burst != before or aiming != entry.aiming:
 		entry.aiming = aiming
-		var progress := clampf((entry.burst - 1.0) / (MAX_BURST - 1.0),0.0,1.0)
 		var opening: float = spec.aim_open if aiming else spec.spread
 		var maximum: float = spec.aim_max if aiming else spec.hip_max
-		if staged:
-			var stages: Vector3 = spec.aim_curve if aiming else spec.hip_curve
-			weapon.set("bullet_spread",_staged_spread(entry.burst,opening,stages,maximum))
-		else:
-			weapon.set("bullet_spread",lerpf(opening,maximum,progress))
+		var stages: Vector3 = spec.aim_curve if aiming else spec.hip_curve
+		weapon.set("bullet_spread",_staged_spread(entry.burst,opening,stages,maximum,spec.capacity))
 
 func _current_mode() -> Node:
-	var g := get_node_or_null("/root/Globals")
-	var gm = g.get("gamemode") if g != null else null
+	var g := get_node_or_null(^"/root/Globals")
+	var gm = g.get(&"gamemode") if g != null else null
 	if not is_instance_valid(gm) or gm.get_script() == null:
 		return null
 	return gm if gm.is_inside_tree() and gm.is_node_ready() else null
