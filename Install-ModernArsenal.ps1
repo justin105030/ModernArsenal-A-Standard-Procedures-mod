@@ -129,7 +129,11 @@ function Get-Payload {
     'mods/modern_arsenal/ak12.glb'
     'mods/modern_arsenal/m7.glb'
     'mods/modern_arsenal/ak308.glb'
-    foreach ($id in 'ma_qbz191','magazine_ma_qbz191','ma_ak12','magazine_ma_ak12','ma_m7','magazine_ma_m7','ma_ak308','magazine_ma_ak308') {
+    'mods/modern_arsenal/mp7.glb'
+    'mods/modern_arsenal/ump45.glb'
+    'mods/modern_arsenal/vityaz.glb'
+    'mods/modern_arsenal/qcw05.glb'
+    foreach ($id in 'ma_qbz191','magazine_ma_qbz191','ma_ak12','magazine_ma_ak12','ma_m7','magazine_ma_m7','ma_ak308','magazine_ma_ak308','ma_mp7','magazine_ma_mp7','ma_ump45','magazine_ma_ump45','ma_vityaz','magazine_ma_vityaz','ma_qcw05','magazine_ma_qcw05') {
         foreach ($index in 0..2) {
             $icon = "icon_$($id)_$index"
             "modern_arsenal_icons/$icon.ctex"
@@ -274,7 +278,7 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 $ErrorActionPreference = 'Stop'
 try {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'This installer requires Windows.' }
-    Write-Host 'Modern Arsenal 0.5.0 - Standard Procedures'
+    Write-Host 'Modern Arsenal 0.6.2 - Standard Procedures'
     if (!$GameDir) { $GameDir = Select-GameFolder -Remove:$Uninstall }
     if (!$GameDir) { Write-Host 'Cancelled. No files changed.'; exit 0 }
     Install-ModernArsenal $GameDir (Join-Path $env:LOCALAPPDATA 'ModernArsenal/Backups') -Remove:$Uninstall
